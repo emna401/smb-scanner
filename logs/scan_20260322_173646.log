@@ -1,0 +1,14 @@
+2026-03-22 17:36:46,255 - [36m==================================================[0m
+2026-03-22 17:36:46,255 - [36mScan de 127.0.0.1[0m
+2026-03-22 17:36:46,256 - Authentication with remote machine "127.0.0.1" for user "" will be using NTLM v2 authentication (with extended security)
+2026-03-22 17:36:46,265 - Now switching over to SMB2 protocol communication
+2026-03-22 17:36:46,266 - SMB2 dialect negotiation successful
+2026-03-22 17:36:46,268 - Performing NTLMv2 authentication (on SMB2) with server challenge "b'dcd248ac4dffd8d5'"
+2026-03-22 17:36:46,269 - Performing NTLMv2 authentication (on SMB2) with server challenge "b'dcd248ac4dffd8d5'"
+2026-03-22 17:36:46,269 - Server supports SMB signing
+2026-03-22 17:36:46,270 - SMB signing deactivated. SMB messages will NOT be signed.
+2026-03-22 17:36:46,270 - Authentication (on SMB2) successful!
+2026-03-22 17:36:46,271 - Signing disabled because session is guest/anonymous
+2026-03-22 17:36:46,271 - [32m[+] Connecté à 127.0.0.1[0m
+2026-03-22 17:36:46,275 - [36m[*] Partages trouvés:[0m
+2026-03-22 17:36:46,277 - Aucun partage accessible

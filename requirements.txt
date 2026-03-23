@@ -1,0 +1,5 @@
+pysmb
+colorama
+PyQt5
+smbprotocol
+

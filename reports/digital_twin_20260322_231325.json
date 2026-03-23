@@ -1,0 +1,45 @@
+{
+  "name": "Digital_Twin_20260322_231325",
+  "created": "2026-03-22T23:13:25.189819",
+  "targets": [
+    {
+      "ip": "127.0.0.1",
+      "shares": [
+        "SMBTest",
+        "kali"
+      ],
+      "accessible": true
+    }
+  ],
+  "shares": [
+    {
+      "target": "127.0.0.1",
+      "name": "SMBTest",
+      "files": [
+        "config.txt",
+        "connection.txt",
+        "keys.sh",
+        "database.ini"
+      ]
+    },
+    {
+      "target": "127.0.0.1",
+      "name": "kali",
+      "files": []
+    }
+  ],
+  "secrets": [],
+  "attack_paths": [
+    {
+      "target": "127.0.0.1",
+      "type": "accessible_shares",
+      "description": "Partages SMB accessibles sans authentification",
+      "severity": "HIGH"
+    }
+  ],
+  "statistics": {
+    "total_targets": 1,
+    "total_shares": 2,
+    "total_secrets": 0
+  }
+}

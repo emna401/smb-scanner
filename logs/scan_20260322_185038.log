@@ -1,0 +1,7 @@
+2026-03-22 18:50:38,262 - Scan de 127.0.0.1 - Début
+2026-03-22 18:50:38,326 - Partages trouvés: SMBTest, kali
+2026-03-22 18:50:38,326 - Scan du partage: SMBTest
+2026-03-22 18:50:38,384 - Scan du partage: kali
+2026-03-22 18:50:38,438 - 📄 Rapport JSON généré: reports/report_20260322_185038.json
+2026-03-22 18:50:38,438 - Scan terminé - 0 fichiers, 0 secrets
+2026-03-22 18:50:38,438 - Rapport: reports/report_20260322_185038.json

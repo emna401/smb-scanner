@@ -1,0 +1,49 @@
+{
+  "target": "127.0.0.1",
+  "timestamp": "2026-03-22T18:50:38.435832",
+  "statistics": {
+    "files_scanned": 0,
+    "secrets_found": 0
+  },
+  "config": {
+    "throttle": 0.5,
+    "max_size": 1048576,
+    "extensions": [
+      ".txt",
+      ".conf",
+      ".config",
+      ".ini",
+      ".env",
+      ".yml",
+      ".yaml",
+      ".json",
+      ".xml",
+      ".properties",
+      ".cfg",
+      ".py",
+      ".js",
+      ".php",
+      ".java",
+      ".c",
+      ".cpp",
+      ".h",
+      ".rb",
+      ".go",
+      ".sql",
+      ".dump",
+      ".sh",
+      ".bash",
+      ".bat",
+      ".ps1",
+      ".vbs",
+      ".html",
+      ".htm",
+      ".css",
+      ".asp",
+      ".aspx",
+      ".jsp",
+      ".log"
+    ]
+  },
+  "findings": []
+}

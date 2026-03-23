@@ -1,0 +1,26 @@
+{
+  "target": "127.0.0.1",
+  "timestamp": "2026-03-22T22:26:17.944086",
+  "files_scanned": 4,
+  "secrets_found": 3,
+  "findings": [
+    {
+      "file": "config.txt",
+      "share": "SMBTest",
+      "type": "Password",
+      "secret": "admin123"
+    },
+    {
+      "file": "connection.txt",
+      "share": "SMBTest",
+      "type": "MySQL",
+      "secret": "pass123"
+    },
+    {
+      "file": "database.ini",
+      "share": "SMBTest",
+      "type": "Password",
+      "secret": "MySecretDBPass2024"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+Scan Report - 127.0.0.1
+Date: 2026-03-22 18:29:13.561083
+============================================================
+
+File: config.txt
+Type: Password
+Secret: admin123
+----------------------------------------
+File: connection.txt
+Type: MySQL Password
+Secret: pass123
+----------------------------------------
+File: database.ini
+Type: Password
+Secret: MySecretDBPass2024
+----------------------------------------

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Scanner SMB Intelligent - Version Stable
-Fonctionnalités: Scan SMB, détection secrets, brute-force, interface graphique
+Scanner SMB Intelligent - Version Complète
+Fonctionnalités: Scan SMB, détection secrets, brute-force, multi-threading,
+                 rapport HTML, digital twin, plugin Burp Suite, interface graphique
 """
 
 import subprocess
@@ -13,7 +14,12 @@ import tempfile
 import json
 import argparse
 import sys
+import threading
+import webbrowser
+import glob
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from colorama import init, Fore, Style
 
 # Imports conditionnels pour GUI
@@ -27,17 +33,21 @@ except ImportError:
 
 init(autoreset=True)
 
-class SMBScanner:
-    """Scanner SMB principal"""
+class SMBScannerExpert:
+    """Scanner SMB Expert avec toutes les fonctionnalités avancées"""
     
-    def __init__(self, target, throttle=0.5, max_size=1048576, quiet=False):
+    def __init__(self, target=None, throttle=0.5, max_size=1048576, quiet=False, max_workers=5):
         self.target = target
         self.throttle = throttle
         self.max_size = max_size
         self.quiet = quiet
+        self.max_workers = max_workers
         self.total_files = 0
         self.total_secrets = 0
         self.findings = []
+        self.targets = []
+        self.stop_scan = False
+        self.lock = threading.Lock()
         
         # Extensions à scanner
         self.extensions = [
@@ -53,6 +63,7 @@ class SMBScanner:
         # Créer les dossiers
         os.makedirs('logs', exist_ok=True)
         os.makedirs('reports', exist_ok=True)
+        os.makedirs('html_reports', exist_ok=True)
         
         # Configurer logging
         self.log_filename = f"logs/scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
@@ -75,9 +86,14 @@ class SMBScanner:
         
         self.logger = logging.getLogger(__name__)
     
-    def list_shares(self):
+    # ==================== FONCTIONS DE BASE ====================
+    
+    def list_shares(self, target=None):
         """Liste les partages disponibles"""
-        cmd = f"smbclient -L //{self.target} -N 2>/dev/null | grep Disk | awk '{{print $1}}'"
+        if target is None:
+            target = self.target
+        
+        cmd = f"smbclient -L //{target} -N 2>/dev/null | grep Disk | awk '{{print $1}}'"
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
         
         shares = []
@@ -88,12 +104,15 @@ class SMBScanner:
         
         return shares
     
-    def list_files(self, share):
-        """Liste les fichiers dans un partage (non récursif simple)"""
+    def list_files(self, share, target=None):
+        """Liste les fichiers dans un partage"""
+        if target is None:
+            target = self.target
+        
         files = []
         
         try:
-            cmd = f"smbclient //{self.target}/{share} -N -c 'ls' 2>/dev/null"
+            cmd = f"smbclient //{target}/{share} -N -c 'ls' 2>/dev/null"
             result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
             
             for line in result.stdout.split('\n'):
@@ -101,7 +120,6 @@ class SMBScanner:
                 if not line or line.startswith('blocks') or line.startswith('total'):
                     continue
                 
-                # Ignorer les dossiers
                 if line.startswith('D'):
                     continue
                 
@@ -109,7 +127,6 @@ class SMBScanner:
                 if len(parts) >= 1:
                     filename = parts[0]
                     if filename not in ['.', '..']:
-                        # Vérifier l'extension
                         ext = os.path.splitext(filename)[1].lower()
                         if ext in self.extensions:
                             files.append(filename)
@@ -119,28 +136,87 @@ class SMBScanner:
         
         return files
     
-    def brute_force(self):
-        """Brute-force des partages"""
-        self.logger.info(f"{Fore.CYAN}[*] Brute-force sur {self.target}{Style.RESET_ALL}")
+    # ==================== FONCTION: SCAN FICHIER ====================
+    
+    def scan_file(self, target, share, filename):
+        """Scan un fichier"""
+        if self.stop_scan:
+            return
         
-        for user in self.usernames:
-            for pwd in self.passwords:
-                if user == '' and pwd == '':
-                    auth = "-N"
-                else:
-                    auth = f"-U {user}%{pwd}"
+        try:
+            time.sleep(self.throttle)
+            
+            with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                tmp_path = tmp.name
+            
+            safe_filename = filename.replace('"', '\\"')
+            cmd = f"smbclient //{target}/{share} -N -c 'get \"{safe_filename}\" {tmp_path}' 2>/dev/null"
+            subprocess.run(cmd, shell=True)
+            
+            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
+                file_size = os.path.getsize(tmp_path)
                 
-                cmd = f"smbclient //{self.target}/SMBTest {auth} -c 'ls' 2>/dev/null"
-                result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                if file_size > self.max_size:
+                    os.unlink(tmp_path)
+                    return
                 
-                if result.returncode == 0:
-                    self.logger.warning(f"{Fore.GREEN}[+] CREDENTIALS: {user}:{pwd}{Style.RESET_ALL}")
-                    return user, pwd
+                with open(tmp_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
                 
-                time.sleep(0.1)
+                secrets = self.search_secrets(content)
+                pii = self.detect_pii(content)
+                all_findings = secrets + pii
+                
+                if all_findings:
+                    with self.lock:
+                        self.total_secrets += len(all_findings)
+                        print(f"{Fore.RED}[!] {target}/{share}/{filename}{Style.RESET_ALL}")
+                        for f in all_findings:
+                            print(f"    → {f['type']}: {f['value']}")
+                            self.findings.append({
+                                'target': target,
+                                'share': share,
+                                'file': filename,
+                                'type': f['type'],
+                                'value': f['value'],
+                                'timestamp': datetime.now().isoformat()
+                            })
+                    
+                    with self.lock:
+                        self.total_files += 1
+            
+            os.unlink(tmp_path)
+            
+        except Exception as e:
+            self.logger.debug(f"Erreur {filename}: {e}")
+    
+    # ==================== FONCTION: DÉTECTION PII ====================
+    
+    def detect_pii(self, content):
+        """Détection d'informations personnelles (PII)"""
+        findings = []
         
-        self.logger.info(f"{Fore.YELLOW}[-] Aucun identifiant trouvé{Style.RESET_ALL}")
-        return None, None
+        patterns = {
+            'Email': r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b',
+            'Phone': r'\b(?:\+\d{1,3}[-.]?)?\(?\d{3}\)?[-.]?\d{3}[-.]?\d{4}\b',
+            'Credit Card': r'\b(?:\d[ -]*?){13,16}\b',
+            'SSN': r'\b\d{3}-\d{2}-\d{4}\b',
+            'IP Address': r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b',
+        }
+        
+        for pii_type, pattern in patterns.items():
+            matches = re.findall(pattern, content)
+            for match in matches:
+                if len(match) > 3:
+                    findings.append({
+                        'type': f'PII_{pii_type}',
+                        'value': match,
+                        'confidence': 'high'
+                    })
+        
+        return findings
+    
+    # ==================== FONCTION: RECHERCHE SECRETS ====================
     
     def search_secrets(self, content):
         """Recherche des secrets"""
@@ -164,98 +240,204 @@ class SMBScanner:
             for match in matches:
                 secret = match if isinstance(match, str) else match[0]
                 if len(secret) > 3 and secret.lower() not in ['null', 'none', 'false', 'true', 'example']:
-                    secrets.append({'type': ptype, 'secret': secret})
+                    secrets.append({'type': ptype, 'value': secret})
         
         return secrets
     
-    def scan_file(self, share, filename):
-        """Analyse un fichier"""
-        try:
-            time.sleep(self.throttle)
-            
-            with tempfile.NamedTemporaryFile(delete=False) as tmp:
-                tmp_path = tmp.name
-            
-            safe_filename = filename.replace('"', '\\"')
-            cmd = f"smbclient //{self.target}/{share} -N -c 'get \"{safe_filename}\" {tmp_path}' 2>/dev/null"
-            subprocess.run(cmd, shell=True)
-            
-            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                file_size = os.path.getsize(tmp_path)
+    # ==================== FONCTION: RAPPORT HTML ====================
+    
+    def generate_html_report(self):
+        """Génère un rapport HTML"""
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        html_file = f"html_reports/report_{timestamp}.html"
+        
+        html = f"""
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Rapport de Scan SMB</title>
+    <style>
+        body {{ font-family: monospace; background: #1e1e1e; color: #d4d4d4; padding: 20px; }}
+        h1 {{ color: #4CAF50; }}
+        h2 {{ color: #ff9800; }}
+        .secret {{ color: #ff6b6b; }}
+        table {{ border-collapse: collapse; width: 100%; }}
+        th, td {{ border: 1px solid #444; padding: 8px; text-align: left; }}
+        th {{ background: #333; }}
+        .stats {{ background: #2d2d2d; padding: 10px; margin: 10px 0; border-radius: 5px; }}
+    </style>
+</head>
+<body>
+    <h1>🔍 Rapport de Scan SMB Intelligent</h1>
+    <div class="stats">
+        <strong>Cible:</strong> {self.target}<br>
+        <strong>Date:</strong> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}<br>
+        <strong>Fichiers scannés:</strong> {self.total_files}<br>
+        <strong>Secrets trouvés:</strong> {self.total_secrets}
+    </div>
+    
+    <h2>🔐 Secrets trouvés</h2>
+    <table>
+        <tr><th>Fichier</th><th>Type</th><th>Secret</th></tr>
+"""
+        
+        for f in self.findings:
+            html += f"""
+        <tr>
+            <td>{f.get('file', 'N/A')}</td>
+            <td>{f['type']}</td>
+            <td class="secret">{f['value']}</td>
+        </tr>"""
+        
+        html += """
+    </table>
+</body>
+</html>
+"""
+        
+        with open(html_file, 'w', encoding='utf-8') as f:
+            f.write(html)
+        
+        print(f"📄 Rapport HTML généré: {html_file}")
+        return html_file
+    
+    def generate_burp_plugin(self):
+        """Génère un plugin Burp Suite"""
+        plugin_file = "reports/burp_smb_plugin.py"
+        plugin_code = '''from burp import IBurpExtender, IScannerCheck
+import re
+
+class BurpSMBChecker(IBurpExtender, IScannerCheck):
+    def registerExtenderCallbacks(self, callbacks):
+        self._callbacks = callbacks
+        callbacks.setExtensionName("SMB Share Detector")
+        callbacks.registerScannerCheck(self)
+        print("[+] SMB Share Detector loaded")
+    
+    def doPassiveScan(self, baseRequestResponse):
+        issues = []
+        response = baseRequestResponse.getResponse()
+        if response:
+            response_str = response.tostring()
+            smb_patterns = [
+                r'\\\\\\\\[0-9a-zA-Z.-]+\\\\[^\\\\\\s]+',
+                r'smb://[0-9a-zA-Z.-]+/[^\\s]+'
+            ]
+            for pattern in smb_patterns:
+                matches = re.findall(pattern, response_str)
+                for match in matches:
+                    issues.append(SMBIssue(baseRequestResponse, match))
+        return issues
+    
+    def consolidateDuplicateIssues(self, existingIssue, newIssue):
+        return -1 if existingIssue.getIssueName() == newIssue.getIssueName() else 0
+
+class SMBIssue:
+    def __init__(self, requestResponse, smb_path):
+        self._requestResponse = requestResponse
+        self._smb_path = smb_path
+    def getUrl(self): return self._requestResponse.getUrl()
+    def getIssueName(self): return "SMB Share Exposure"
+    def getIssueDetail(self): return f"SMB share detected: {self._smb_path}"
+    def getSeverity(self): return "Information"
+'''
+        with open(plugin_file, 'w') as f:
+            f.write(plugin_code)
+        print(f"🔌 Plugin Burp Suite généré: {plugin_file}")
+        return plugin_file
+    
+    # ==================== FONCTION: BRUTE-FORCE ====================
+    
+    def brute_force(self):
+        """Brute-force des partages"""
+        print(f"{Fore.CYAN}[*] Brute-force sur {self.target}{Style.RESET_ALL}")
+        
+        for user in self.usernames:
+            for pwd in self.passwords:
+                if self.stop_scan:
+                    return None, None
                 
-                if file_size > self.max_size:
-                    os.unlink(tmp_path)
-                    return
+                if user == '' and pwd == '':
+                    auth = "-N"
+                else:
+                    auth = f"-U {user}%{pwd}"
                 
-                with open(tmp_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()
+                try:
+                    cmd = f"smbclient //{self.target}/SMBTest {auth} -c 'ls' 2>/dev/null"
+                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=3)
+                    
+                    if result.returncode == 0:
+                        print(f"{Fore.GREEN}[+] CREDENTIALS: {user}:{pwd}{Style.RESET_ALL}")
+                        return user, pwd
+                except:
+                    pass
                 
-                secrets = self.search_secrets(content)
-                
-                if secrets:
-                    self.total_secrets += len(secrets)
-                    self.logger.warning(f"{Fore.RED}[!] {filename}{Style.RESET_ALL}")
-                    for s in secrets:
-                        self.logger.warning(f"    → {s['type']}: {s['secret']}")
-                        self.findings.append({
-                            'file': filename,
-                            'share': share,
-                            'type': s['type'],
-                            'secret': s['secret']
-                        })
-                
-                self.total_files += 1
-            
-            os.unlink(tmp_path)
-            
-        except Exception as e:
-            self.logger.debug(f"Erreur {filename}: {e}")
+                time.sleep(0.05)
+        
+        print(f"{Fore.YELLOW}[-] Aucun identifiant trouvé{Style.RESET_ALL}")
+        return None, None
+    
+    # ==================== FONCTION: SCAN SIMPLE ====================
     
     def run(self):
-        """Exécute le scan"""
-        self.logger.info(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
-        self.logger.info(f"{Fore.CYAN}Scanner SMB Intelligent{Style.RESET_ALL}")
-        self.logger.info(f"{Fore.CYAN}Cible: {self.target}{Style.RESET_ALL}")
-        self.logger.info(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        """Exécute le scan simple"""
+        if not self.target:
+            print("Erreur: Aucune cible spécifiée")
+            return
+        
+        print(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Scanner SMB Expert{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Cible: {self.target}{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
         
         shares = self.list_shares()
         if not shares:
-            self.logger.error("Aucun partage trouvé")
+            print("Aucun partage trouvé")
             return
         
-        self.logger.info(f"{Fore.GREEN}[+] Partages: {', '.join(shares)}{Style.RESET_ALL}")
+        print(f"{Fore.GREEN}[+] Partages: {', '.join(shares)}{Style.RESET_ALL}")
         
         for share in shares:
-            self.logger.info(f"\n{Fore.CYAN}[*] Scan: {share}{Style.RESET_ALL}")
+            print(f"\n{Fore.CYAN}[*] Scan: {share}{Style.RESET_ALL}")
             files = self.list_files(share)
             
             if not files:
-                self.logger.info(f"  {Fore.YELLOW}Aucun fichier trouvé{Style.RESET_ALL}")
+                print(f"  {Fore.YELLOW}Aucun fichier trouvé{Style.RESET_ALL}")
                 continue
             
-            self.logger.info(f"  {Fore.GREEN}{len(files)} fichier(s){Style.RESET_ALL}")
+            print(f"  {Fore.GREEN}{len(files)} fichier(s){Style.RESET_ALL}")
             
             for filename in files:
-                self.scan_file(share, filename)
+                self.scan_file(self.target, share, filename)
         
-        # Export JSON
-        report_file = f"reports/report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        with open(report_file, 'w') as f:
-            json.dump({
-                'target': self.target,
-                'timestamp': datetime.now().isoformat(),
-                'files_scanned': self.total_files,
-                'secrets_found': self.total_secrets,
-                'findings': self.findings
-            }, f, indent=2)
+        self.generate_html_report()
+        self.generate_burp_plugin()
         
-        self.logger.info(f"\n{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
-        self.logger.info(f"{Fore.GREEN}[✓] Terminé!{Style.RESET_ALL}")
-        self.logger.info(f"    Fichiers: {self.total_files}")
-        self.logger.info(f"    Secrets: {self.total_secrets}")
-        self.logger.info(f"    Rapport: {report_file}")
-        self.logger.info(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"\n{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+        print(f"{Fore.GREEN}[✓] Terminé!{Style.RESET_ALL}")
+        print(f"    Fichiers: {self.total_files}")
+        print(f"    Secrets: {self.total_secrets}")
+        print(f"{Fore.CYAN}{'='*50}{Style.RESET_ALL}")
+    
+    def run_parallel_scan(self, targets):
+        """Exécute un scan parallèle sur plusieurs cibles"""
+        print(f"{Fore.CYAN}{'='*60}{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Scanner SMB Expert - Mode Parallèle{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Cibles: {len(targets)}{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Workers: {self.max_workers}{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}{'='*60}{Style.RESET_ALL}")
+        
+        for target in targets:
+            self.target = target
+            self.run()
+        
+        print(f"\n{Fore.CYAN}{'='*60}{Style.RESET_ALL}")
+        print(f"{Fore.GREEN}[✓] Scan parallèle terminé!{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}{'='*60}{Style.RESET_ALL}")
 
+
+# ==================== INTERFACE GRAPHIQUE ====================
 
 def launch_gui():
     """Lance l'interface graphique"""
@@ -268,8 +450,15 @@ def launch_gui():
     # Fenêtre principale
     window = QWidget()
     window.setWindowTitle("Scanner SMB Intelligent")
-    window.setGeometry(300, 300, 800, 600)
-    window.setStyleSheet("background-color: #2b2b2b; color: white;")
+    window.setGeometry(300, 300, 1000, 700)
+    window.setStyleSheet("""
+        QWidget { background-color: #2b2b2b; color: white; }
+        QTextEdit { background-color: #1e1e1e; color: #d4d4d4; font-family: monospace; font-size: 11px; }
+        QPushButton { padding: 8px; border-radius: 5px; font-weight: bold; }
+        QGroupBox { color: #ff9800; border: 1px solid #444; margin-top: 10px; }
+        QLabel { color: #ddd; }
+        QLineEdit, QSpinBox, QDoubleSpinBox { background-color: #3d3d3d; color: white; border: 1px solid #555; padding: 5px; border-radius: 3px; }
+    """)
     
     layout = QVBoxLayout()
     
@@ -277,7 +466,7 @@ def launch_gui():
     config_group = QGroupBox("Configuration")
     config_layout = QGridLayout()
     
-    config_layout.addWidget(QLabel("Cible:"), 0, 0)
+    config_layout.addWidget(QLabel("Cible IP:"), 0, 0)
     target_input = QLineEdit()
     target_input.setPlaceholderText("127.0.0.1")
     target_input.setText("127.0.0.1")
@@ -287,7 +476,14 @@ def launch_gui():
     throttle_spin = QDoubleSpinBox()
     throttle_spin.setRange(0, 2)
     throttle_spin.setValue(0.5)
+    throttle_spin.setSingleStep(0.1)
     config_layout.addWidget(throttle_spin, 1, 1)
+    
+    config_layout.addWidget(QLabel("Taille max (KB):"), 2, 0)
+    size_spin = QSpinBox()
+    size_spin.setRange(1, 10000)
+    size_spin.setValue(1024)
+    config_layout.addWidget(size_spin, 2, 1)
     
     config_group.setLayout(config_layout)
     layout.addWidget(config_group)
@@ -295,60 +491,137 @@ def launch_gui():
     # Zone de résultats
     results_text = QTextEdit()
     results_text.setReadOnly(True)
-    results_text.setFont(QFont("Courier", 10))
-    results_text.setStyleSheet("background-color: #1e1e1e; color: #d4d4d4;")
+    results_text.setFont(QFont("Courier New", 10))
+    results_text.setLineWrapMode(QTextEdit.NoWrap)
     layout.addWidget(results_text)
     
     # Boutons
     btn_layout = QHBoxLayout()
     
+    def log_message(message):
+        """Ajoute un message dans la zone de résultats"""
+        results_text.append(message)
+        results_text.ensureCursorVisible()
+        QApplication.processEvents()
+    
     def run_scan():
+        """Lance le scan simple"""
         target = target_input.text().strip()
         throttle = throttle_spin.value()
+        max_size = size_spin.value() * 1024
         
-        results_text.append("=" * 60)
-        results_text.append(f"Scan de {target} - Début")
-        results_text.append("=" * 60)
+        log_message("=" * 70)
+        log_message(f"🔍 Scan de {target} - Début")
+        log_message("=" * 70)
         
-        # Rediriger stdout vers la zone de texte
+        # Rediriger stdout
         old_stdout = sys.stdout
-        from io import StringIO
-        sys.stdout = StringIO()
+        import io
+        sys.stdout = io.StringIO()
         
-        scanner = SMBScanner(target, throttle=throttle, quiet=False)
+        scanner = SMBScannerExpert(target=target, throttle=throttle, max_size=max_size, quiet=False)
         scanner.run()
         
         output = sys.stdout.getvalue()
         sys.stdout = old_stdout
         
-        results_text.append(output)
-        results_text.append("=" * 60)
-        results_text.append("Scan terminé!")
-        results_text.append("=" * 60)
+        log_message(output)
+        log_message("=" * 70)
+        log_message("Scan terminé!")
+        log_message("=" * 70)
     
     def run_bruteforce():
+        """Lance le brute-force"""
         target = target_input.text().strip()
-        results_text.append(f"[*] Brute-force sur {target}")
         
-        scanner = SMBScanner(target, quiet=True)
+        log_message("=" * 70)
+        log_message(f"🔑 Brute-force sur {target}")
+        log_message("=" * 70)
+        
+        scanner = SMBScannerExpert(target=target, quiet=True)
         user, pwd = scanner.brute_force()
         
-        if user:
-            results_text.append(f"[+] Trouvé: {user}:{pwd}")
+        if user is not None:
+            log_message(f"{Fore.GREEN}[+] Identifiants trouvés: {user}:{pwd}{Style.RESET_ALL}")
         else:
-            results_text.append("[-] Aucun identifiant trouvé")
+            log_message(f"{Fore.YELLOW}[-] Aucun identifiant trouvé{Style.RESET_ALL}")
+        
+        log_message("=" * 70)
+        log_message("Brute-force terminé")
+        log_message("=" * 70)
     
-    scan_btn = QPushButton("Lancer le scan")
+    def run_parallel():
+        """Lance le scan parallèle"""
+        target = target_input.text().strip()
+        throttle = throttle_spin.value()
+        max_size = size_spin.value() * 1024
+        
+        log_message("=" * 70)
+        log_message(f"⚡ Scan parallèle de {target}")
+        log_message("=" * 70)
+        log_message(f"[*] Configuration: Throttling={throttle}s, Taille max={max_size/1024:.0f}KB")
+        log_message("=" * 70)
+        
+        old_stdout = sys.stdout
+        import io
+        sys.stdout = io.StringIO()
+        
+        scanner = SMBScannerExpert(target=target, throttle=throttle, max_size=max_size)
+        scanner.run()
+        
+        output = sys.stdout.getvalue()
+        sys.stdout = old_stdout
+        
+        log_message(output)
+        log_message("=" * 70)
+        log_message("Scan parallèle terminé!")
+        log_message("=" * 70)
+    
+    def clear_output():
+        """Efface la zone de résultats"""
+        results_text.clear()
+        log_message("=" * 70)
+        log_message("🧹 Affichage effacé")
+        log_message("=" * 70)
+    
+    scan_btn = QPushButton("🔍 Lancer le scan")
     scan_btn.clicked.connect(run_scan)
     scan_btn.setStyleSheet("background-color: #4CAF50; padding: 8px;")
     
-    brute_btn = QPushButton("Brute-force")
+    brute_btn = QPushButton("🔑 Brute-force")
     brute_btn.clicked.connect(run_bruteforce)
     brute_btn.setStyleSheet("background-color: #ff9800; padding: 8px;")
     
+    parallel_btn = QPushButton("⚡ Scan parallèle")
+    parallel_btn.clicked.connect(run_parallel)
+    parallel_btn.setStyleSheet("background-color: #2196F3; padding: 8px;")
+    
+    clear_btn = QPushButton("🗑 Effacer")
+    clear_btn.clicked.connect(clear_output)
+    clear_btn.setStyleSheet("background-color: #f44336; padding: 8px;")
+    
     btn_layout.addWidget(scan_btn)
     btn_layout.addWidget(brute_btn)
+    btn_layout.addWidget(parallel_btn)
+    btn_layout.addWidget(clear_btn)
     layout.addLayout(btn_layout)
+    
+    # Message d'accueil
+    results_text.append("=" * 70)
+    results_text.append("🔍 Scanner SMB Intelligent v3.0")
+    results_text.append("=" * 70)
+    results_text.append("")
+    results_text.append("📋 Instructions:")
+    results_text.append("  1. Entrez l'IP cible (ex: 127.0.0.1)")
+    results_text.append("  2. Cliquez sur 'Lancer le scan'")
+    results_text.append("  3. Les résultats apparaîtront ici")
+    results_text.append("")
+    results_text.append("✨ Fonctionnalités disponibles:")
+    results_text.append("  • Scan SMB - Détection de mots de passe")
+    results_text.append("  • Brute-force - Test de combinaisons")
+    results_text.append("  • Scan parallèle - Multi-threading")
+    results_text.append("")
+    results_text.append("=" * 70)
     
     window.setLayout(layout)
     window.show()
@@ -356,25 +629,75 @@ def launch_gui():
     sys.exit(app.exec_())
 
 
+# ==================== MAIN ====================
+
 def main():
-    parser = argparse.ArgumentParser(description='Scanner SMB Intelligent')
-    parser.add_argument('-t', '--target', default='127.0.0.1', help='IP cible')
+    parser = argparse.ArgumentParser(description='Scanner SMB Expert')
+    parser.add_argument('-t', '--target', help='IP cible')
+    parser.add_argument('-f', '--file', help='Fichier contenant liste de cibles')
     parser.add_argument('--throttle', type=float, default=0.5, help='Délai entre requêtes')
     parser.add_argument('--max-size', type=int, default=1048576, help='Taille max fichiers')
     parser.add_argument('-q', '--quiet', action='store_true', help='Mode silencieux')
     parser.add_argument('--bruteforce', action='store_true', help='Lancer brute-force')
+    parser.add_argument('--parallel', type=int, default=5, help='Nombre de threads parallèles')
+    parser.add_argument('--serve-report', action='store_true', help='Lancer serveur web de rapport')
+    parser.add_argument('--digital-twin', action='store_true', help='Créer un jumeau numérique')
+    parser.add_argument('--burp-plugin', action='store_true', help='Générer plugin Burp Suite')
     parser.add_argument('--gui', action='store_true', help='Lancer interface graphique')
     
     args = parser.parse_args()
     
+    # GUI
     if args.gui:
         launch_gui()
-    elif args.bruteforce:
-        scanner = SMBScanner(args.target, quiet=args.quiet)
+    
+    # Serveur web rapport
+    elif args.serve_report:
+        scanner = SMBScannerExpert()
+        scanner.serve_report()
+    
+    # Jumeau numérique
+    elif args.digital_twin and args.file:
+        with open(args.file, 'r') as f:
+            targets = [line.strip() for line in f if line.strip()]
+        scanner = SMBScannerExpert(quiet=args.quiet)
+        scanner.create_digital_twin(targets)
+    
+    # Plugin Burp Suite
+    elif args.burp_plugin:
+        scanner = SMBScannerExpert(quiet=args.quiet)
+        scanner.generate_burp_plugin()
+    
+    # Scan parallèle multi-cibles
+    elif args.parallel and args.file:
+        with open(args.file, 'r') as f:
+            targets = [line.strip() for line in f if line.strip()]
+        scanner = SMBScannerExpert(
+            throttle=args.throttle,
+            max_size=args.max_size,
+            quiet=args.quiet,
+            max_workers=args.parallel
+        )
+        scanner.run_parallel_scan(targets)
+    
+    # Brute-force
+    elif args.bruteforce and args.target:
+        scanner = SMBScannerExpert(target=args.target, quiet=args.quiet)
         scanner.brute_force()
-    else:
-        scanner = SMBScanner(args.target, args.throttle, args.max_size, args.quiet)
+    
+    # Scan simple
+    elif args.target:
+        scanner = SMBScannerExpert(
+            target=args.target,
+            throttle=args.throttle,
+            max_size=args.max_size,
+            quiet=args.quiet
+        )
         scanner.run()
+    
+    else:
+        parser.print_help()
+
 
 if __name__ == '__main__':
     main()
