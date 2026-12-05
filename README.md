@@ -20,12 +20,6 @@
 - 🛡️ **Sécurité & Robustesse** : Support des protocoles **SMB2/SMB3**, gestion des erreurs, et mode "Throttling" pour éviter la saturation réseau.
 - ✅ **Qualité Code** : Couverture de tests unitaires avec `pytest` et documentation API via `Sphinx`.
 
-## 📸 Démonstration
-
-*(Insère ici une capture d'écran de ton interface graphique ou de ton terminal coloré)*
-
-![Demo](assets/demo_gui.png)
-
 ## 🛠️ Installation
 
 ### Prérequis
