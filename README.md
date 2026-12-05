@@ -141,21 +141,6 @@ smb-scanner/
 
 ---
 
-## 📸 Démonstration
-
-Les captures d'écran suivantes peuvent illustrer l'utilisation de l'outil.
-
-### Interface graphique
-
-![SMB Scanner GUI](assets/demo_gui.png)
-
-*Interface graphique du scanner SMB.*
-
-### Analyse en ligne de commande
-
-Ajouter ici une capture d'écran montrant une analyse SMB et les résultats obtenus.
-
----
 
 ## 🛠️ Prérequis
 
