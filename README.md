@@ -20,7 +20,6 @@ L'outil combine une analyse heuristique basée sur des expressions régulières 
 - [Fonctionnalités principales](#-fonctionnalités-principales)
 - [Détection des informations sensibles](#-détection-des-informations-sensibles)
 - [Architecture du projet](#-architecture-du-projet)
-- [Démonstration](#-démonstration)
 - [Prérequis](#-prérequis)
 - [Installation](#-installation)
 - [Utilisation](#-utilisation)
